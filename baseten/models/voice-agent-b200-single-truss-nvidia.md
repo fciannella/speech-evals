@@ -1,0 +1,29 @@
+# voice-agent-b200-single-truss-nvidia
+
+| Field | Value |
+|---|---|
+| Provider | Baseten |
+| Model ID | `q461xm9w` |
+| Deployment ID | `qe7p091` |
+| Environment | production |
+| Hardware | Single B200 |
+| Endpoint | `wss://model-q461xm9w.api.baseten.co/environments/production/websocket` (WebSocket) |
+| Dashboard | https://app.baseten.co/models/q461xm9w/overview |
+| Account | Separate workspace from the chain (per vendor message); needs its own key |
+| Status | Active; the vendor says this is the default setup going forward |
+
+## Description
+Single-B200 version of the voice-agent build. Everything else in the setup is the same as the chain version, [voice-agent-nvidia-super-vl](voice-agent-nvidia-super-vl.md).
+
+## Reported results (vendor-reported, not yet reproduced by us)
+- tau-bench and EVA: about the same as the chain setup.
+- Latency: about 20-30% better than the chain setup.
+
+## Our evals
+| Date | Benchmark | Metric | Result | Notes |
+|---|---|---|---|---|
+| _none yet_ | | | | |
+
+## Open questions / TODO
+- Reproduce the tau-bench and EVA comparison and the latency numbers ourselves.
+- Get a Baseten API key for the workspace that hosts the chain. Read it from `BASETEN_API_KEY`, never commit it. See the realtime doc in `../docs/`.

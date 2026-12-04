@@ -1,0 +1,6 @@
+.env
+*.wav
+!baseten/assets/*.wav
+__pycache__/
+.venv/
+results/
