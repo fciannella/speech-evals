@@ -5,7 +5,6 @@ Tracking evals and deployments of voice / speech models: endpoint details, how t
 | Provider | Contents |
 |---|---|
 | [baseten](baseten/README.md) | Voice-agent chain and single-B200 deployments (Realtime WebSocket API) |
-
 | [ui](ui/README.md) | Local web UI to talk to any listed backend (mic or text) |
 
 ## Conventions
