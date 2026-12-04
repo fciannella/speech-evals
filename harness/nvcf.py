@@ -16,6 +16,7 @@ import os
 import ssl
 import sys
 import wave
+from pathlib import Path
 
 import certifi
 import websockets
@@ -129,6 +130,18 @@ def missing_settings(cfg):
     if not vid:
         need.append(cfg.get("function_version_id_env", "function_version_id"))
     return need
+
+
+def load_presets(provider_dir):
+    """Agent presets for a provider: ({name: {"agent", "variables", "description"}}, file or None).
+
+    Read from <provider>/local/presets.json, which is git-ignored because preset ids and
+    variables belong to one deployment.
+    """
+    f = Path(provider_dir) / "local" / "presets.json"
+    if not f.is_file():
+        return {}, None
+    return json.loads(f.read_text()), f
 
 
 # ---------------------------------------------------------------- connection

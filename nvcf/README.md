@@ -120,5 +120,5 @@ The server closes the socket with code 1000 when the agent hangs up.
 
 ## Not here yet
 
-- The [UI](../ui/README.md) and `harness/run_agent.py` do not speak this protocol yet. The endpoint is listed in the UI as unsupported.
+- `harness/run_agent.py` does not speak this protocol; use `scripts/smoke_test.py`. The [UI](../ui/README.md) does, through `ui/nvcf_bridge.py`.
 - The HTTP API for registering custom agents on the server is not wrapped by any script.

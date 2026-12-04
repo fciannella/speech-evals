@@ -31,16 +31,8 @@ sys.path.insert(0, str(ROOT))
 from harness import nvcf  # noqa: E402
 from harness.realtime import AuthError, api_key, load_endpoints, load_env  # noqa: E402
 
-PRESET_FILES = [ROOT / "nvcf/local/presets.json", ROOT / "nvcf/presets.example.json"]
 DEFAULT_TURN = ROOT / "baseten/assets/baseten_test_prompt.wav"
 SILENCE = bytes(nvcf.FRAME_BYTES)
-
-
-def load_presets():
-    for f in PRESET_FILES:
-        if f.exists():
-            return json.loads(f.read_text()), f
-    return {}, None
 
 
 def synthesize(text, folder):
@@ -289,7 +281,7 @@ async def run(a, cfg, key, agent, variables, turns, out_dir):
 def main():
     load_env()
     endpoints = {k: v for k, v in load_endpoints().items() if v.get("protocol") == nvcf.PROTOCOL}
-    presets, preset_file = load_presets()
+    presets, preset_file = nvcf.load_presets(ROOT / "nvcf")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("turns", nargs="*", help="caller turns: WAV files, or text spoken with macOS `say`")
     ap.add_argument("--endpoint", default=next(iter(endpoints), None), choices=list(endpoints))
@@ -327,7 +319,7 @@ def main():
         variables = json.loads(a.variables_file.read_text()) if a.variables_file else None
         a.preset = a.preset or a.agent
     else:
-        if preset_file is None or preset_file.name != "presets.json":
+        if not presets:
             sys.exit("Create nvcf/local/presets.json (see nvcf/presets.example.json), or pass --agent.")
         a.preset = a.preset or next(iter(presets))
         if a.preset not in presets:

@@ -18,6 +18,7 @@
   #chat { flex:1; overflow:auto; display:flex; flex-direction:column; gap:8px; padding:4px; }
   .msg { max-width:80%; padding:8px 12px; border-radius:10px; white-space:pre-wrap; }
   .user { align-self:flex-end; background:#243041; } .agent { align-self:flex-start; background:#222a22; border:1px solid #2f3d2f; }
+  .agent.progress { background:transparent; border-style:dashed; color:var(--mute); font-style:italic; }
   .sys { align-self:center; color:var(--mute); font-size:12px; }
   .tool { align-self:flex-start; max-width:90%; background:#1d2230; border:1px dashed #3a4560; color:#b8c4dc; font:12px/1.4 ui-monospace,monospace; }
   .tool.fail { border-color:var(--bad); }
@@ -66,17 +67,18 @@
     <b>Latency (last turn)</b>
     <div class="metrics">
       <div class="metric"><b id="m-fa">-</b><span>to first audio (ms)</span></div>
+      <div class="metric"><b id="m-ans">-</b><span>to answer audio (ms)</span></div>
       <div class="metric"><b id="m-tt">-</b><span>to first text (ms)</span></div>
       <div class="metric"><b id="m-n">0</b><span>turns</span></div>
       <div class="metric"><b id="m-med">-</b><span>median first audio (ms)</span></div>
     </div>
-    <label>System prompt (applied on Connect; filled in from the agent, editable)</label>
+    <label id="promptlabel">System prompt (applied on Connect; filled in from the agent, editable)</label>
     <textarea id="instructions" rows="4" placeholder="Leave empty for the default prompt"></textarea>
     <div id="agentinfo"></div>
     <label>Greeting (spoken by the agent on Connect)</label>
     <div id="greeting" class="none">none: the caller speaks first</div>
     <label class="chk" id="greetrow" hidden><input type="checkbox" id="greet" checked> speak the greeting</label>
-    <label>Tools (executed by the local server)</label>
+    <label id="toolslabel">Tools (executed by the local server)</label>
     <div id="tools"><span class="none">none: open assistant</span></div>
     <label>Voice</label>
     <select id="voice"><option value="">default</option></select>
@@ -98,28 +100,53 @@ function bubble(cls, text='') {
   const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text;
   $('chat').appendChild(d); $('chat').scrollTop = 1e9; return d;
 }
+// Some backends hold their agents on the server and take speech only (see ui/nvcf_bridge.py).
+function serverAgents() { return Array.isArray((endpoints[$('endpoint').value] || {}).presets); }
 function setConnected(on) {
   $('connect').disabled = on; $('disconnect').disabled = !on; $('endpoint').disabled = on; $('agent').disabled = on; $('greet').disabled = on;
-  for (const id of ['mic','text','send','cancel']) $(id).disabled = !on;
+  const speechOnly = serverAgents();
+  $('mic').disabled = !on;
+  for (const id of ['text','send','cancel','voice']) $(id).disabled = !on || speechOnly;
+  $('text').placeholder = speechOnly ? 'This backend takes speech only: use the mic' : 'Type a message and press Enter';
 }
+function option(value, text, title) { const o = document.createElement('option'); o.value = value; o.textContent = text; if (title) o.title = title; return o; }
 
-fetch('/api/endpoints').then(r => r.json()).then(eps => {
+let endpoints = {}, repoAgents = [], agents = {};
+Promise.all([fetch('/api/endpoints').then(r => r.json()), fetch('/api/agents').then(r => r.json())]).then(([eps, list]) => {
+  repoAgents = list;
   for (const e of eps) {
-    const o = document.createElement('option'); o.value = e.id;
-    o.textContent = e.id + (e.has_key ? '' : '  (no API key)'); o.title = e.description;
-    $('endpoint').appendChild(o);
+    endpoints[e.id] = e;
+    const note = !e.supported ? '  (not supported)' : (e.missing && e.missing.length) ? '  (settings missing)' : e.has_key ? '' : '  (no API key)';
+    $('endpoint').appendChild(option(e.id, e.id + note, e.description));
   }
+  $('endpoint').onchange();
 });
-
-let agents = {};
-fetch('/api/agents').then(r => r.json()).then(list => {
-  for (const a of list) {
-    agents[a.id] = a; const o = document.createElement('option'); o.value = a.id; o.textContent = a.id + (a.local ? '  (local)' : ''); o.title = a.description;
-    $('agent').appendChild(o);
+// The Agent list depends on the backend: the repo's agents, or the presets its server offers.
+$('endpoint').onchange = () => {
+  const sel = $('agent'), e = endpoints[$('endpoint').value] || {}; sel.innerHTML = ''; agents = {};
+  if (serverAgents()) {
+    for (const p of e.presets) { agents[p.id] = { ...p, preset: true }; sel.appendChild(option(p.id, p.id + '  (server)', p.description)); }
+    if (!e.presets.length) sel.appendChild(option('', 'no presets: add local/presets.json'));
+  } else {
+    sel.appendChild(option('', 'none (open assistant)'));
+    for (const a of repoAgents) { agents[a.id] = a; sel.appendChild(option(a.id, a.id + (a.local ? '  (local)' : ''), a.description)); }
   }
-});
+  status(e.missing && e.missing.length ? 'missing settings: ' + e.missing.join(', ') : 'not connected', e.missing && e.missing.length ? 'err' : '');
+  sel.onchange();
+};
 $('agent').onchange = () => {
   const a = agents[$('agent').value];
+  if (serverAgents()) {
+    $('promptlabel').textContent = 'Call variables (JSON, sent on Connect; editable). The prompt is held by the server.';
+    $('toolslabel').textContent = 'Tools (executed by the server)';
+    $('instructions').value = a && a.variables ? JSON.stringify(a.variables, null, 2) : '';
+    $('agentinfo').textContent = a ? a.description + ' Server agent: ' + a.agent : '';
+    $('greeting').textContent = 'set by the server: shown after connecting'; $('greeting').className = 'none'; $('greetrow').hidden = true;
+    $('tools').innerHTML = '<span class="none">defined on the server: listed after connecting</span>';
+    return;
+  }
+  $('promptlabel').textContent = 'System prompt (applied on Connect; filled in from the agent, editable)';
+  $('toolslabel').textContent = 'Tools (executed by the local server)';
   $('instructions').value = a ? a.instructions : '';
   $('agentinfo').textContent = a ? a.description : '';
   const g = a && a.greeting;
@@ -146,11 +173,11 @@ $('agent').onchange = () => {
 
 // ---- audio out ----
 function ensureCtx() { if (!ac) ac = new AudioContext({ sampleRate: RATE }); if (ac.state === 'suspended') ac.resume(); }
-function playPcm16(b64) {
+function playPcm16(b64, rate = RATE) {
   ensureCtx();
   const bin = atob(b64), n = bin.length >> 1, f = new Float32Array(n);
   for (let i = 0; i < n; i++) { let v = bin.charCodeAt(2*i) | (bin.charCodeAt(2*i+1) << 8); if (v > 32767) v -= 65536; f[i] = v / 32768; }
-  const buf = ac.createBuffer(1, n, RATE); buf.copyToChannel(f, 0);
+  const buf = ac.createBuffer(1, n, rate); buf.copyToChannel(f, 0);
   const s = ac.createBufferSource(); s.buffer = buf; s.connect(ac.destination);
   playTime = Math.max(playTime, ac.currentTime + 0.03); s.start(playTime); playTime += buf.duration;
   sources.push(s); s.onended = () => { sources = sources.filter(x => x !== s); };
@@ -183,7 +210,7 @@ $('mic').onclick = async () => { try { micOn ? stopMic() : await startMic(); } c
 
 // ---- session ----
 function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
-function turnStart() { tSend = performance.now(); tFirstText = tFirstAudio = null; }
+function turnStart() { tSend = performance.now(); tFirstText = tFirstAudio = null; lastSend = null; $('m-ans').textContent = '-'; }
 function recordTurn() {
   if (tSend == null || tFirstAudio == null) return;
   lastSend = tSend; const fa = Math.round(tFirstAudio - tSend); firstAudios.push(fa); turns++;
@@ -194,20 +221,31 @@ function recordTurn() {
 
 function connect() {
   const ep = $('endpoint').value; if (!ep) return;
-  ensureCtx(); setConnected(true); status('connecting (a cold start can take several minutes)...');
+  let query = '/ws?endpoint=' + encodeURIComponent(ep);
+  if (serverAgents()) {
+    if (!$('agent').value) { status('this backend needs a preset', 'err'); return; }
+    query += '&agent=' + encodeURIComponent($('agent').value);
+    const raw = $('instructions').value.trim();
+    if (raw) {
+      let v; try { v = JSON.parse(raw); } catch { v = null; }
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) { status('Call variables must be a JSON object', 'err'); return; }
+      query += '&variables=' + encodeURIComponent(JSON.stringify(v));
+    }
+  } else if ($('agent').value) query += '&agent=' + encodeURIComponent($('agent').value) + ($('greet').checked ? '' : '&greeting=0');
+  const wait = serverAgents() ? 'waiting for a free replica' : 'a cold start can take several minutes';
+  ensureCtx(); setConnected(true); status('connecting (' + wait + ')...');
   $('chat').innerHTML = ''; connBubble = bubble('sys', 'Connecting to ' + ep + '...');
   connT0 = performance.now(); clearInterval(connTimer);
   connTimer = setInterval(() => { const s = Math.round((performance.now() - connT0) / 1000);
-    if (connBubble) connBubble.textContent = 'Connecting to ' + ep + '... ' + s + 's (a cold start can take several minutes)'; }, 1000);
-  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?endpoint=' + encodeURIComponent(ep) +
-    ($('agent').value ? '&agent=' + encodeURIComponent($('agent').value) + ($('greet').checked ? '' : '&greeting=0') : ''));
+    if (connBubble) connBubble.textContent = 'Connecting to ' + ep + '... ' + s + 's (' + wait + ')'; }, 1000);
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + query);
   ws.onclose = () => { clearInterval(connTimer); if (connBubble) { connBubble.textContent = 'Disconnected from ' + ep; connBubble = null; } status('disconnected'); setConnected(false); stopMic(); stopPlayback(); };
   ws.onerror = () => status('connection error', 'err');
   ws.onmessage = ev => onEvent(JSON.parse(ev.data));
 }
 function onEvent(e) {
   const t = e.type;
-  if (!/audio\.delta$/.test(t) && t !== 'response.output_audio_transcript.delta') log(t + (e.error ? ' ' + JSON.stringify(e.error) : ''));
+  if (!/audio\.delta$/.test(t) && t !== 'response.output_audio_transcript.delta') log(t + (e.note ? ' ' + e.note : '') + (e.error ? ' ' + JSON.stringify(e.error) : ''));
   // Output from a reply that the user interrupted is dropped.
   if (e.response_id && stale.has(e.response_id) && /delta$/.test(t)) return;
   if (t === 'response.created') { curResp = e.response?.id; inProgress = true; }
@@ -216,7 +254,7 @@ function onEvent(e) {
     const m = 'Error: ' + (e.error?.message || JSON.stringify(e)); if (connBubble) { connBubble.textContent = m; connBubble = null; } else bubble('sys', m); }
   else if (t === 'session.created') {
     clearInterval(connTimer); status('connected', 'ok');
-    const ready = 'Connected to ' + $('endpoint').value + ' in ' + Math.round((performance.now() - connT0) / 1000) + 's' + (e.session?.model ? ' (' + e.session.model + ')' : '') + ($('agent').value ? ', agent ' + $('agent').value : '') + '. Ready: start the mic or type.';
+    const ready = 'Connected to ' + $('endpoint').value + ' in ' + Math.round((performance.now() - connT0) / 1000) + 's' + (e.session?.model ? ' (' + e.session.model + ')' : '') + ($('agent').value ? ', agent ' + $('agent').value : '') + (serverAgents() ? '. Ready: start the mic and speak.' : '. Ready: start the mic or type.');
     if (connBubble) { connBubble.textContent = ready; connBubble = null; } else bubble('sys', ready);
     const v = e.session?.x_providers?.tts?.voices;
     if (Array.isArray(v)) { $('voice').innerHTML = '<option value="">default</option>' +
@@ -232,18 +270,30 @@ function onEvent(e) {
     if (tSend != null && tFirstText == null) tFirstText = performance.now();
     else if (tSend == null && lastSend != null && $('m-tt').textContent === '-') $('m-tt').textContent = Math.round(performance.now() - lastSend);
     // One bubble per response, so a tool result that lands mid-sentence does not split it.
-    let b = respBubbles.get(e.response_id); if (!b) { b = bubble('agent'); respBubbles.set(e.response_id, b); }
+    let b = respBubbles.get(e.response_id); if (!b) { b = bubble('agent' + (e.x_kind === 'progress' ? ' progress' : '')); respBubbles.set(e.response_id, b); }
     b.textContent += e.delta || ''; $('chat').scrollTop = 1e9;
   }
   else if (t === 'response.output_audio.delta') {
     if (tSend != null && tFirstAudio == null) { tFirstAudio = performance.now(); recordTurn(); }
-    playPcm16(e.delta);
+    playPcm16(e.delta, e.rate);
   }
-  else if (t === 'response.done') { curAgent = null; inProgress = false; }
+  else if (t === 'response.done') { curAgent = null; if (!e.response?.id || e.response.id === curResp) inProgress = false; }
   else if (t === 'x_proxy.tool_result') {
-    const b = bubble('tool' + (e.ok ? '' : ' fail'), 'tool  ' + e.name + '(' + e.arguments + ')\n   -> ' + e.output + '  [' + e.ms + ' ms]');
+    const b = bubble('tool' + (e.ok ? '' : ' fail'), (e.where === 'server' ? 'tool (run by the server)  ' : 'tool  ') + e.name + '(' + e.arguments + ')\n   -> ' + e.output + '  [' + e.ms + ' ms]');
     curAgent = null; void b;
   }
+  // ---- backends whose agent lives on the server ----
+  else if (t === 'x_proxy.session_info') {
+    $('greeting').textContent = e.greeting ? '"' + e.greeting + '"' : 'none: the caller speaks first'; $('greeting').className = e.greeting ? '' : 'none';
+    $('agentinfo').textContent = [e.label || e.agent, 'voice ' + e.voice, e.pipeline + ' pipeline', e.revision,
+      Object.entries(e.models || {}).filter(([k]) => ['asr', 'llm', 'tts'].includes(k)).map(([k, v]) => k.toUpperCase() + ' ' + v).join(', ')].filter(Boolean).join(' · ');
+    const box = $('tools'); box.innerHTML = e.tools.length ? '' : '<span class="none">none</span>';
+    if (e.tools.length) { const d = document.createElement('div'); d.className = 'tooldef'; const c = document.createElement('code'); c.textContent = e.tools.join(', '); d.append(c); box.append(d); }
+    $('toolslabel').textContent = 'Tools (' + e.tools.length + ', executed by the server)';
+  }
+  else if (t === 'x_proxy.answer_audio') { const ref = tSend ?? lastSend; if (ref != null) $('m-ans').textContent = Math.round(performance.now() - ref); }
+  else if (t === 'x_proxy.interrupted') stopPlayback();
+  else if (t === 'x_proxy.closed') bubble('sys', e.code === 1000 ? 'The agent ended the call.' : 'The server closed the call (code ' + e.code + (e.reason ? ', ' + e.reason : '') + ').');
 }
 // Stop the reply in progress: drop the rest of its output and silence playback.
 function interrupt(cancel) {

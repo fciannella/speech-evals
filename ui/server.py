@@ -5,8 +5,9 @@ Browsers cannot set an Authorization header on a WebSocket, and API keys must no
 reach the page, so the browser talks to /ws?endpoint=<provider>/<name>[&agent=<name>]
 on this server, which opens the upstream connection with the key. With an agent
 (see agents/), the server also adds the agent's prompt and tools to the session and
-executes the tool calls. Only endpoints listed in
-<provider>/endpoints.json are reachable. Binds to 127.0.0.1 only.
+executes the tool calls. Backends that speak another protocol go through a bridge
+(nvcf_bridge.py), which translates it into the events the page understands. Only
+endpoints listed in <provider>/endpoints.json are reachable. Binds to 127.0.0.1 only.
 
   pip install -r ui/requirements.txt
   python ui/server.py            # then open http://127.0.0.1:8787
@@ -19,6 +20,9 @@ from aiohttp import WSMsgType, web
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nvcf_bridge  # noqa: E402
+from harness import nvcf  # noqa: E402
 from harness.agents import answer_tool_calls, load_agents  # noqa: E402
 from harness.realtime import (SUPPORTED_PROTOCOLS, AuthError, api_key, connect,  # noqa: E402
                               load_endpoints, load_env)
@@ -28,12 +32,24 @@ async def index(_):
     return web.FileResponse(STATIC / "index.html")
 
 
+def presets_for(endpoint_id):
+    """Server-side agent presets for an endpoint, from <provider>/local/presets.json."""
+    return nvcf.load_presets(ROOT / endpoint_id.split("/")[0])[0]
+
+
 async def list_endpoints(request):
-    eps = request.app["endpoints"]
-    return web.json_response([
-        {"id": k, "description": v.get("description", ""), "has_key": bool(api_key(v)),
-         "supported": v.get("protocol") in SUPPORTED_PROTOCOLS}
-        for k, v in eps.items()])
+    out = []
+    for k, v in request.app["endpoints"].items():
+        e = {"id": k, "description": v.get("description", ""), "has_key": bool(api_key(v)),
+             "protocol": v.get("protocol"), "supported": v.get("protocol") in SUPPORTED_PROTOCOLS}
+        if v.get("protocol") == nvcf.PROTOCOL:
+            # The agents live on the server. The page offers the presets instead of the repo's agents.
+            e["supported"] = True
+            e["missing"] = nvcf.missing_settings(v)
+            e["presets"] = [{"id": name, "description": p.get("description", ""), "agent": p.get("agent"),
+                             "variables": p.get("variables")} for name, p in presets_for(k).items()]
+        out.append(e)
+    return web.json_response(out)
 
 
 async def list_agents(request):
@@ -48,6 +64,8 @@ async def ws_proxy(request):
     cfg = request.app["endpoints"].get(eid)
     if not cfg:
         return web.Response(status=404, text="unknown endpoint")
+    if cfg.get("protocol") == nvcf.PROTOCOL:
+        return await ws_nvcf(request, eid, cfg)
     if cfg.get("protocol") not in SUPPORTED_PROTOCOLS:
         return web.Response(status=400, text="endpoint protocol not supported by this proxy")
     agent = None
@@ -119,6 +137,32 @@ async def ws_proxy(request):
             t.cancel()
         await up.close()
         await browser.close()
+    return browser
+
+
+async def ws_nvcf(request, eid, cfg):
+    """A call to an NVCF voice agent: ?agent=<preset name>[&variables=<JSON object>]."""
+    presets = presets_for(eid)
+    name = request.query.get("agent", "")
+    if name not in presets:
+        return web.Response(status=404, text="unknown preset; add it to the provider's local/presets.json")
+    variables = presets[name].get("variables")
+    if request.query.get("variables"):
+        try:
+            variables = json.loads(request.query["variables"])
+        except ValueError:
+            return web.Response(status=400, text="variables is not valid JSON")
+        if not isinstance(variables, dict):
+            return web.Response(status=400, text="variables must be a JSON object")
+    browser = web.WebSocketResponse(max_msg_size=0)
+    await browser.prepare(request)
+    key, missing = api_key(cfg), nvcf.missing_settings(cfg)
+    if not key or missing:
+        need = missing + ([] if key else [cfg["api_key_env"]])
+        await browser.send_json({"type": "error", "error": {"message": "missing settings: " + ", ".join(need)}})
+        await browser.close()
+        return browser
+    await nvcf_bridge.run(browser, cfg, key, name, presets[name], variables)
     return browser
 
 

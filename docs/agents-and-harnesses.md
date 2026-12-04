@@ -119,4 +119,4 @@ Providers differ in where the agent lives. Baseten is entirely client-defined, a
 
 **NVCF** is the opposite. The agent's prompt, greeting and tools are held by the server as a preset, and the server makes the tool calls itself as HTTPS requests. The client only selects a preset by id, passes per-call variables, and watches `tool.call` and `tool.result` events go by. So the `agents/` directory does not apply there: a local `tools.py` cannot be reached, and an agent defined in this repo cannot be sent to that server from the voice connection. The spoken greeting is literal text played by the server, not model output. See [nvcf/README.md](../nvcf/README.md) for the protocol and `nvcf/scripts/smoke_test.py` for a call script.
 
-`harness/run_agent.py` and the UI currently support only endpoints whose `protocol` is `openai-realtime`.
+`harness/run_agent.py` supports only endpoints whose `protocol` is `openai-realtime`. The UI supports both: for NVCF its Agent list shows the server's presets, and the prompt box holds the call variables.
