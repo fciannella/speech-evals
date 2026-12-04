@@ -70,7 +70,8 @@
 const $ = id => document.getElementById(id);
 const RATE = 24000;
 let ws, ac, micStream, micNode, playTime = 0, sources = [], micOn = false;
-let tSend = null, tFirstText = null, tFirstAudio = null, firstAudios = [], curAgent = null, turns = 0;
+let connBubble = null, connTimer = null, connT0 = 0;
+let lastSend = null, tSend = null, tFirstText = null, tFirstAudio = null, firstAudios = [], curAgent = null, turns = 0;
 
 function status(t, cls='') { $('status').textContent = t; $('status').className = cls; }
 function log(t) { const l = $('log'); l.textContent += t + '\n'; l.scrollTop = l.scrollHeight; }
@@ -133,7 +134,7 @@ function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
 function turnStart() { tSend = performance.now(); tFirstText = tFirstAudio = null; }
 function recordTurn() {
   if (tSend == null || tFirstAudio == null) return;
-  const fa = Math.round(tFirstAudio - tSend); firstAudios.push(fa); turns++;
+  lastSend = tSend; const fa = Math.round(tFirstAudio - tSend); firstAudios.push(fa); turns++;
   $('m-fa').textContent = fa; $('m-tt').textContent = tFirstText != null ? Math.round(tFirstText - tSend) : '-';
   $('m-n').textContent = turns; const s = [...firstAudios].sort((a, b) => a - b);
   $('m-med').textContent = s[Math.floor(s.length / 2)]; tSend = null;
@@ -142,9 +143,12 @@ function recordTurn() {
 function connect() {
   const ep = $('endpoint').value; if (!ep) return;
   ensureCtx(); setConnected(true); status('connecting (a cold start can take several minutes)...');
-  $('chat').innerHTML = ''; bubble('sys', 'Connecting to ' + ep + '...');
+  $('chat').innerHTML = ''; connBubble = bubble('sys', 'Connecting to ' + ep + '...');
+  connT0 = performance.now(); clearInterval(connTimer);
+  connTimer = setInterval(() => { const s = Math.round((performance.now() - connT0) / 1000);
+    if (connBubble) connBubble.textContent = 'Connecting to ' + ep + '... ' + s + 's (a cold start can take several minutes)'; }, 1000);
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?endpoint=' + encodeURIComponent(ep));
-  ws.onclose = () => { status('disconnected'); setConnected(false); stopMic(); stopPlayback(); };
+  ws.onclose = () => { clearInterval(connTimer); if (connBubble) { connBubble.textContent = 'Disconnected from ' + ep; connBubble = null; } status('disconnected'); setConnected(false); stopMic(); stopPlayback(); };
   ws.onerror = () => status('connection error', 'err');
   ws.onmessage = ev => onEvent(JSON.parse(ev.data));
 }
@@ -152,9 +156,12 @@ function onEvent(e) {
   const t = e.type;
   if (!/audio\.delta$/.test(t) && t !== 'response.output_audio_transcript.delta') log(t + (e.error ? ' ' + JSON.stringify(e.error) : ''));
   if (t === 'x_proxy.connected') status('socket open; waiting for session...');
-  else if (t === 'error') { status(e.error?.message || 'error', 'err'); bubble('sys', 'Error: ' + (e.error?.message || JSON.stringify(e))); }
+  else if (t === 'error') { clearInterval(connTimer); status(e.error?.message || 'error', 'err');
+    const m = 'Error: ' + (e.error?.message || JSON.stringify(e)); if (connBubble) { connBubble.textContent = m; connBubble = null; } else bubble('sys', m); }
   else if (t === 'session.created') {
-    status('connected', 'ok'); bubble('sys', 'Session ready' + (e.session?.model ? ' (' + e.session.model + ')' : ''));
+    clearInterval(connTimer); status('connected', 'ok');
+    const ready = 'Connected to ' + $('endpoint').value + ' in ' + Math.round((performance.now() - connT0) / 1000) + 's' + (e.session?.model ? ' (' + e.session.model + ')' : '') + '. Ready: start the mic or type.';
+    if (connBubble) { connBubble.textContent = ready; connBubble = null; } else bubble('sys', ready);
     const v = e.session?.x_providers?.tts?.voices;
     if (Array.isArray(v)) { $('voice').innerHTML = '<option value="">default</option>' +
       v.map(x => typeof x === 'string' ? x : (x.name || x.id || x.voice)).filter(Boolean).map(n => `<option>${n}</option>`).join(''); }
@@ -167,6 +174,7 @@ function onEvent(e) {
   else if (t === 'conversation.item.input_audio_transcription.completed') bubble('user', e.transcript || '');
   else if (t === 'response.output_audio_transcript.delta') {
     if (tSend != null && tFirstText == null) tFirstText = performance.now();
+    else if (tSend == null && lastSend != null && $('m-tt').textContent === '-') $('m-tt').textContent = Math.round(performance.now() - lastSend);
     if (!curAgent) curAgent = bubble('agent'); curAgent.textContent += e.delta || ''; $('chat').scrollTop = 1e9;
   }
   else if (t === 'response.output_audio.delta') {

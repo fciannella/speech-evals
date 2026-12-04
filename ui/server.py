@@ -111,7 +111,7 @@ def make_app():
     load_env()
     app = web.Application()
     app["endpoints"] = load_endpoints()
-    app.add_routes([web.get("/", index), web.get("/api/endpoints", list_endpoints), web.get("/ws", ws_proxy),
+    app.add_routes([web.get("/", index), web.get("/api/endpoints", list_endpoints), web.get("/favicon.ico", lambda _: web.Response(status=204)), web.get("/ws", ws_proxy),
                     web.static("/static", STATIC)])
     return app
 

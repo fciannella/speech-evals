@@ -23,5 +23,5 @@ Baseten components scale to zero. After idle time, Connect can take several minu
 
 ## Tested
 - Proxy end to end against both Baseten endpoints, streaming `baseten/assets/baseten_test_prompt.wav` as mic audio: transcribed correctly, spoken reply returned.
-- Page JavaScript passes a syntax check.
-- **Not yet tested in a real browser** (mic capture, playback and the UI itself).
+- Page driven in headless Chrome (fake mic device) against single-B200 and the chain: connect, text turn with reply and latency metrics, mic start.
+- **Not tested by a person:** real microphone speech, audio playback quality and barge-in. Headless Chrome cannot judge those.
