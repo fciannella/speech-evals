@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Speech evals: voice agent tester</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#111418; --panel:#1a1f26; --line:#2b323c; --fg:#e6e9ee; --mute:#8b95a3; --acc:#76b900; --bad:#e5534b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:12px 20px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0 12px 0 0; }
+  main { display:grid; grid-template-columns: 1fr 320px; gap:16px; padding:16px 20px; height:calc(100vh - 62px); }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; min-height:0; display:flex; flex-direction:column; }
+  select, input, textarea, button { background:#0f1318; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; }
+  button { cursor:pointer; } button.primary { background:var(--acc); color:#000; border-color:var(--acc); font-weight:600; }
+  button:disabled { opacity:.45; cursor:default; }
+  #chat { flex:1; overflow:auto; display:flex; flex-direction:column; gap:8px; padding:4px; }
+  .msg { max-width:80%; padding:8px 12px; border-radius:10px; white-space:pre-wrap; }
+  .user { align-self:flex-end; background:#243041; } .agent { align-self:flex-start; background:#222a22; border:1px solid #2f3d2f; }
+  .sys { align-self:center; color:var(--mute); font-size:12px; }
+  .row { display:flex; gap:8px; margin-top:10px; } .row input { flex:1; }
+  label { display:block; color:var(--mute); font-size:12px; margin:10px 0 4px; }
+  #side { overflow:auto; } #side textarea, #side select { width:100%; }
+  #status { font-size:12px; color:var(--mute); } #status.ok { color:var(--acc); } #status.err { color:var(--bad); }
+  .metrics { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:6px; }
+  .metric { background:#0f1318; border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
+  .metric b { display:block; font-size:18px; } .metric span { color:var(--mute); font-size:11px; }
+  #log { font:11px/1.35 ui-monospace,monospace; color:var(--mute); max-height:160px; overflow:auto; white-space:pre-wrap; margin-top:6px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--mute); margin-right:6px; }
+  .dot.live { background:var(--bad); animation:p 1s infinite; } @keyframes p { 50% { opacity:.3; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Voice agent tester</h1>
+  <label style="margin:0">Backend</label>
+  <select id="endpoint"></select>
+  <button id="connect" class="primary">Connect</button>
+  <button id="disconnect" disabled>Disconnect</button>
+  <span id="status">not connected</span>
+</header>
+<main>
+  <section class="panel">
+    <div id="chat"></div>
+    <div class="row">
+      <button id="mic" disabled><span class="dot"></span>Start mic</button>
+      <input id="text" placeholder="Type a message and press Enter" disabled>
+      <button id="send" disabled>Send</button>
+      <button id="cancel" disabled>Stop reply</button>
+    </div>
+  </section>
+  <aside class="panel" id="side">
+    <b>Latency (last turn)</b>
+    <div class="metrics">
+      <div class="metric"><b id="m-fa">-</b><span>to first audio (ms)</span></div>
+      <div class="metric"><b id="m-tt">-</b><span>to first text (ms)</span></div>
+      <div class="metric"><b id="m-n">0</b><span>turns</span></div>
+      <div class="metric"><b id="m-med">-</b><span>median first audio (ms)</span></div>
+    </div>
+    <label>System prompt (applied on Connect)</label>
+    <textarea id="instructions" rows="4" placeholder="Leave empty for the default prompt"></textarea>
+    <label>Voice</label>
+    <select id="voice"><option value="">default</option></select>
+    <label>Event log</label>
+    <div id="log"></div>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const RATE = 24000;
+let ws, ac, micStream, micNode, playTime = 0, sources = [], micOn = false;
+let tSend = null, tFirstText = null, tFirstAudio = null, firstAudios = [], curAgent = null, turns = 0;
+
+function status(t, cls='') { $('status').textContent = t; $('status').className = cls; }
+function log(t) { const l = $('log'); l.textContent += t + '\n'; l.scrollTop = l.scrollHeight; }
+function bubble(cls, text='') {
+  const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text;
+  $('chat').appendChild(d); $('chat').scrollTop = 1e9; return d;
+}
+function setConnected(on) {
+  $('connect').disabled = on; $('disconnect').disabled = !on; $('endpoint').disabled = on;
+  for (const id of ['mic','text','send','cancel']) $(id).disabled = !on;
+}
+
+fetch('/api/endpoints').then(r => r.json()).then(eps => {
+  for (const e of eps) {
+    const o = document.createElement('option'); o.value = e.id;
+    o.textContent = e.id + (e.has_key ? '' : '  (no API key)'); o.title = e.description;
+    $('endpoint').appendChild(o);
+  }
+});
+
+// ---- audio out ----
+function ensureCtx() { if (!ac) ac = new AudioContext({ sampleRate: RATE }); if (ac.state === 'suspended') ac.resume(); }
+function playPcm16(b64) {
+  ensureCtx();
+  const bin = atob(b64), n = bin.length >> 1, f = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let v = bin.charCodeAt(2*i) | (bin.charCodeAt(2*i+1) << 8); if (v > 32767) v -= 65536; f[i] = v / 32768; }
+  const buf = ac.createBuffer(1, n, RATE); buf.copyToChannel(f, 0);
+  const s = ac.createBufferSource(); s.buffer = buf; s.connect(ac.destination);
+  playTime = Math.max(playTime, ac.currentTime + 0.03); s.start(playTime); playTime += buf.duration;
+  sources.push(s); s.onended = () => { sources = sources.filter(x => x !== s); };
+}
+function stopPlayback() { sources.forEach(s => { try { s.stop(); } catch {} }); sources = []; playTime = 0; }
+
+// ---- mic ----
+const WORKLET = `class P extends AudioWorkletProcessor {
+  constructor(){ super(); this.b = new Int16Array(480); this.i = 0; }
+  process(inp){ const c = inp[0][0]; if (!c) return true;
+    for (let k=0;k<c.length;k++){ const v = Math.max(-1, Math.min(1, c[k])); this.b[this.i++] = v<0 ? v*32768 : v*32767;
+      if (this.i===480){ this.port.postMessage(this.b.buffer.slice(0)); this.i=0; } } return true; } }
+registerProcessor('p', P);`;
+function b64(buf) { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+async function startMic() {
+  ensureCtx();
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+  await ac.audioWorklet.addModule(url);
+  const src = ac.createMediaStreamSource(micStream);
+  micNode = new AudioWorkletNode(ac, 'p'); src.connect(micNode);
+  micNode.port.onmessage = e => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: b64(e.data) })); };
+  micOn = true; $('mic').innerHTML = '<span class="dot live"></span>Stop mic';
+}
+function stopMic() {
+  if (micNode) micNode.disconnect(); if (micStream) micStream.getTracks().forEach(t => t.stop());
+  micNode = micStream = null; micOn = false; $('mic').innerHTML = '<span class="dot"></span>Start mic';
+}
+$('mic').onclick = async () => { try { micOn ? stopMic() : await startMic(); } catch (e) { status('mic error: ' + e.message, 'err'); } };
+
+// ---- session ----
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+function turnStart() { tSend = performance.now(); tFirstText = tFirstAudio = null; }
+function recordTurn() {
+  if (tSend == null || tFirstAudio == null) return;
+  const fa = Math.round(tFirstAudio - tSend); firstAudios.push(fa); turns++;
+  $('m-fa').textContent = fa; $('m-tt').textContent = tFirstText != null ? Math.round(tFirstText - tSend) : '-';
+  $('m-n').textContent = turns; const s = [...firstAudios].sort((a, b) => a - b);
+  $('m-med').textContent = s[Math.floor(s.length / 2)]; tSend = null;
+}
+
+function connect() {
+  const ep = $('endpoint').value; if (!ep) return;
+  ensureCtx(); setConnected(true); status('connecting (a cold start can take several minutes)...');
+  $('chat').innerHTML = ''; bubble('sys', 'Connecting to ' + ep + '...');
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?endpoint=' + encodeURIComponent(ep));
+  ws.onclose = () => { status('disconnected'); setConnected(false); stopMic(); stopPlayback(); };
+  ws.onerror = () => status('connection error', 'err');
+  ws.onmessage = ev => onEvent(JSON.parse(ev.data));
+}
+function onEvent(e) {
+  const t = e.type;
+  if (!/audio\.delta$/.test(t) && t !== 'response.output_audio_transcript.delta') log(t + (e.error ? ' ' + JSON.stringify(e.error) : ''));
+  if (t === 'x_proxy.connected') status('socket open; waiting for session...');
+  else if (t === 'error') { status(e.error?.message || 'error', 'err'); bubble('sys', 'Error: ' + (e.error?.message || JSON.stringify(e))); }
+  else if (t === 'session.created') {
+    status('connected', 'ok'); bubble('sys', 'Session ready' + (e.session?.model ? ' (' + e.session.model + ')' : ''));
+    const v = e.session?.x_providers?.tts?.voices;
+    if (Array.isArray(v)) { $('voice').innerHTML = '<option value="">default</option>' +
+      v.map(x => typeof x === 'string' ? x : (x.name || x.id || x.voice)).filter(Boolean).map(n => `<option>${n}</option>`).join(''); }
+    const s = {}; if ($('instructions').value.trim()) s.instructions = $('instructions').value.trim();
+    send({ type: 'session.update', session: s });
+  }
+  else if (t === 'session.updated') { /* voice changes are applied below on change */ }
+  else if (t === 'input_audio_buffer.speech_started') { stopPlayback(); curAgent = null; }
+  else if (t === 'input_audio_buffer.speech_stopped') turnStart();
+  else if (t === 'conversation.item.input_audio_transcription.completed') bubble('user', e.transcript || '');
+  else if (t === 'response.output_audio_transcript.delta') {
+    if (tSend != null && tFirstText == null) tFirstText = performance.now();
+    if (!curAgent) curAgent = bubble('agent'); curAgent.textContent += e.delta || ''; $('chat').scrollTop = 1e9;
+  }
+  else if (t === 'response.output_audio.delta') {
+    if (tSend != null && tFirstAudio == null) { tFirstAudio = performance.now(); recordTurn(); }
+    playPcm16(e.delta);
+  }
+  else if (t === 'response.done') curAgent = null;
+}
+function sendText() {
+  const v = $('text').value.trim(); if (!v) return; $('text').value = '';
+  bubble('user', v); curAgent = null; turnStart();
+  send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: v }] } });
+  send({ type: 'response.create' });
+}
+$('connect').onclick = connect;
+$('disconnect').onclick = () => ws && ws.close();
+$('send').onclick = sendText;
+$('text').onkeydown = e => { if (e.key === 'Enter') sendText(); };
+$('cancel').onclick = () => { send({ type: 'response.cancel' }); stopPlayback(); };
+$('voice').onchange = () => { if ($('voice').value) send({ type: 'session.update', session: { audio: { output: { voice: $('voice').value } } } }); };
+</script>
+</body>
+</html>
