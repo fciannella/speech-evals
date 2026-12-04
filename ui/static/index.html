@@ -26,7 +26,7 @@
   #tools { display:flex; flex-direction:column; gap:6px; }
   .tooldef { background:#0f1318; border:1px solid var(--line); border-radius:6px; padding:6px 8px; font-size:12px; }
   .tooldef code { font:12px ui-monospace,monospace; color:#b8c4dc; } .tooldef div { color:var(--mute); margin-top:2px; }
-  .tooldef .req { color:var(--acc); }
+  .tooldef .req { color:var(--acc); } .tooldef .where { font-size:11px; color:#7f8aa0; font-style:italic; }
   .none { color:var(--mute); font-size:12px; }
   label.chk { display:flex; gap:6px; align-items:center; color:var(--fg); margin:4px 0 0; } label.chk input { width:auto; } label.chk[hidden] { display:none; }
   .row { display:flex; gap:8px; margin-top:10px; } .row input { flex:1; }
@@ -76,7 +76,7 @@
     <label>Greeting (spoken by the agent on Connect)</label>
     <div id="greeting" class="none">none: the caller speaks first</div>
     <label class="chk" id="greetrow" hidden><input type="checkbox" id="greet" checked> speak the greeting</label>
-    <label>Tools (run by the local server)</label>
+    <label>Tools (executed by the local server)</label>
     <div id="tools"><span class="none">none: open assistant</span></div>
     <label>Voice</label>
     <select id="voice"><option value="">default</option></select>
@@ -89,7 +89,7 @@ const $ = id => document.getElementById(id);
 const RATE = 24000;
 let ws, ac, micStream, micNode, playTime = 0, sources = [], micOn = false;
 let connBubble = null, connTimer = null, connT0 = 0;
-let curResp = null, inProgress = false; const stale = new Set();
+let curResp = null, inProgress = false; const stale = new Set(), respBubbles = new Map();
 let lastSend = null, tSend = null, tFirstText = null, tFirstAudio = null, firstAudios = [], curAgent = null, turns = 0;
 
 function status(t, cls='') { $('status').textContent = t; $('status').className = cls; }
@@ -114,7 +114,7 @@ fetch('/api/endpoints').then(r => r.json()).then(eps => {
 let agents = {};
 fetch('/api/agents').then(r => r.json()).then(list => {
   for (const a of list) {
-    agents[a.id] = a; const o = document.createElement('option'); o.value = a.id; o.textContent = a.id; o.title = a.description;
+    agents[a.id] = a; const o = document.createElement('option'); o.value = a.id; o.textContent = a.id + (a.local ? '  (local)' : ''); o.title = a.description;
     $('agent').appendChild(o);
   }
 });
@@ -138,7 +138,9 @@ $('agent').onchange = () => {
     });
     c.append(')');
     const p = document.createElement('div'); p.textContent = t.description || '';
-    d.append(c, p); box.append(d);
+    const w = document.createElement('div'); w.className = 'where';
+    w.textContent = t.remote ? 'forwarded to ' + t.remote : 'local mock handler';
+    d.append(c, p, w); box.append(d);
   }
 };
 
@@ -229,7 +231,9 @@ function onEvent(e) {
   else if (t === 'response.output_audio_transcript.delta') {
     if (tSend != null && tFirstText == null) tFirstText = performance.now();
     else if (tSend == null && lastSend != null && $('m-tt').textContent === '-') $('m-tt').textContent = Math.round(performance.now() - lastSend);
-    if (!curAgent) curAgent = bubble('agent'); curAgent.textContent += e.delta || ''; $('chat').scrollTop = 1e9;
+    // One bubble per response, so a tool result that lands mid-sentence does not split it.
+    let b = respBubbles.get(e.response_id); if (!b) { b = bubble('agent'); respBubbles.set(e.response_id, b); }
+    b.textContent += e.delta || ''; $('chat').scrollTop = 1e9;
   }
   else if (t === 'response.output_audio.delta') {
     if (tSend != null && tFirstAudio == null) { tFirstAudio = performance.now(); recordTurn(); }

@@ -43,8 +43,10 @@ The model never calls your tool. It asks the client to, and waits for the result
 
 Notes from the live runs:
 
-- The response that carries a tool call has no audio. The caller hears nothing until step 5, so tool latency adds directly to time to first audio.
-- A user turn is finished at the first `response.done` that contains no `function_call` item, not at the first `response.done`.
+- The response that carries a tool call usually has no audio, so the caller hears nothing until the answer in step 5. Sometimes the model speaks a short line in the same response before the call ("Let me check that one for you.").
+- **Holding line.** If the tool result has not arrived about one second after the call, the server speaks a holding line by itself ("Let me check on that order for you.") as a separate response with its own `response.done`. The answer still comes after the tool result. We saw it at 2.5 s of tool delay and not at 0.8 s.
+- So the end of a user turn cannot be read off the first spoken `response.done`. The server acknowledges each tool result with `conversation.item.created` (item type `function_call_output`); the answer is the first response created after the last acknowledgement. Any spoken response that finishes before that is a holding line. `harness/run_agent.py` follows this rule and reports holding lines separately.
+- A client must keep reading events while a tool runs. If it blocks on the tool, the holding line is played late or mistaken for the answer. Both happened in an early version of this harness.
 - Arguments also stream as `response.function_call_arguments.delta` and `.done`; the harness ignores those and reads the finished item.
 - The first response of a session with a two-sentence prompt and one tool reported 2,964 input tokens, so the server adds a sizeable amount of its own context. We have not looked into what it is.
 
@@ -75,13 +77,26 @@ agents/<name>/
 
 - `greeting` is the sentence the agent says when the call starts. Leave it out and the caller speaks first.
 - `tools` in `agent.json` uses the function schema shown above, unchanged.
-- Each tool needs a function of the same name in `tools.py`. It receives the tool's arguments as keyword arguments and returns any JSON-serialisable value. Loading fails if a tool has no handler.
+- Each tool needs either a function of the same name in `tools.py` or an `endpoint`.
+  - A function receives the tool's arguments as keyword arguments and returns any JSON-serialisable value.
+  - An `endpoint` is an `https` URL. The harness POSTs the arguments there as a JSON body and gives the JSON response to the model, including a JSON error body. The endpoint is never shown to the model. Timeout 20 s.
+  - Loading fails if a tool has neither.
 - `tools.py` is imported fresh for every session, so module-level mock data is per-session state: an order cancelled in one call is back in the next.
 - A handler that raises, an unknown tool name or malformed arguments are returned to the model as `{"error": "..."}` and marked as failed in the log. The session continues.
 
 [`agents/order-status`](../agents/order-status) is the worked example: a shop support agent with `get_order_status` and `cancel_order` over three invented orders.
 
-To add an agent, copy that directory, edit the prompt and schemas, and write the handlers. A handler can also forward to an HTTP service if the tool logic lives elsewhere.
+To add an agent, copy that directory, edit the prompt and schemas, and write the handlers or point the tools at endpoints.
+
+### Agents that must stay out of the repo
+
+`agents-local/` is read the same way as `agents/` and is git-ignored. Use it for definitions that cannot be published, such as a partner's benchmark agents. If the agent comes as plain files (`system-prompt.txt`, optional `first-message.txt`, and a `tools.json` list whose tools each have an `endpoint`), import it unchanged:
+
+```bash
+.venv/bin/python harness/import_agent.py /path/to/folder my-agent --voice Magpie-Multilingual.EN-US.Aria
+```
+
+The importer records the SHA-256 of each source file. It refuses agents that need per-call `{{variables}}` or tools without an endpoint, which the harness does not support yet. Local agents are marked "(local)" in the UI.
 
 ## Running an agent
 
@@ -94,7 +109,7 @@ Command line, for scripted and repeatable runs:
 
 Each positional argument is one user turn: text, or the path of a WAV file (mono PCM16, 24 kHz) that is streamed as microphone audio. Without `--agent` the backend's open assistant is used. An agent with a greeting speaks it before the first turn; `--no-greeting` skips it. The run prints transcripts, tool calls and timings, and writes `run.json` and one reply WAV per turn under `results/` (git-ignored).
 
-Timings: `first audio` is measured from sending a text turn, or from the server's end-of-speech event for an audio turn, and includes any tool rounds. `until response.done` is not a latency figure: the server paces audio at roughly speaking speed, so it grows with the length of the reply.
+Timings: `first audio` is the first sound the caller hears, measured from sending a text turn or from the server's end-of-speech event for an audio turn. For a turn with tools it may be a holding line, so `answer audio` gives the first audio of the actual answer. `--trace` prints the server's events as they arrive. `until response.done` is not a latency figure: the server paces audio at roughly speaking speed, so it grows with the length of the reply.
 
 Web UI, for talking to the agent: pick the backend and the agent in [the tester](../ui/README.md). The local server adds the agent's tools to the session and executes the calls; the page shows each call and result in the transcript. The side panel shows the agent's greeting (with a box to turn it off) and its tools with their parameters and descriptions. The system prompt box is filled in from the agent and can be edited before connecting.
 

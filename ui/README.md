@@ -22,7 +22,7 @@ Add an entry to `<provider>/endpoints.json` (`url`, `api_key_env`, `description`
 Baseten components scale to zero. After idle time, Connect can take several minutes (the proxy waits up to 90 s per attempt; click Connect again if it times out).
 
 ## Agents
-The **Agent** dropdown lists the directories under `agents/`. With an agent selected, the local server adds its prompt, voice and tools to the session and executes the tool calls itself; the page shows each call and its result in the transcript. The side panel lists the agent's tools with their parameters and descriptions, and its greeting, which the agent speaks as soon as the session is ready (untick "speak the greeting" to have the caller speak first). The system prompt box is filled in from the agent and can be edited before connecting. See [docs/agents-and-harnesses.md](../docs/agents-and-harnesses.md).
+The **Agent** dropdown lists the directories under `agents/` and the git-ignored `agents-local/`. With an agent selected, the local server adds its prompt, voice and tools to the session and executes the tool calls itself; the page shows each call and its result in the transcript. The side panel lists the agent's tools with their parameters, descriptions and where each one runs (a local mock handler, or forwarded to a remote host), and its greeting, which the agent speaks as soon as the session is ready (untick "speak the greeting" to have the caller speak first). The system prompt box is filled in from the agent and can be edited before connecting. See [docs/agents-and-harnesses.md](../docs/agents-and-harnesses.md).
 
 Typing a message while the agent is speaking cancels the reply in progress, like speaking over it.
 
@@ -31,4 +31,6 @@ Typing a message while the agent is speaking cancels the reply in progress, like
 - Page driven in headless Chrome (fake mic device): connect, text turns with replies and latency metrics, mic start, on both endpoints.
 - `order-status` agent in headless Chrome on single-B200: three turns, three tool calls shown and answered correctly, both when waiting for each reply and when typing over it.
 - Greeting and tools panel in headless Chrome on single-B200: the greeting appeared as the first agent message, word for word; with the box unticked the agent stayed silent until the first user turn.
+- Slow tool (2.5 s) in headless Chrome: the backend's holding line appeared first, then the tool result, then the answer.
+- An imported local agent with four remote HTTPS tools in headless Chrome: greeting, lookup, confirmation and cancellation over three turns, with each tool result shown.
 - **Not tested by a person:** real microphone speech, audio playback quality and spoken barge-in. Headless Chrome cannot judge those.

@@ -53,13 +53,49 @@ async def wait_for(ws, wanted, timeout):
             sys.exit(f"server error: {json.dumps(ev.get('error', ev))}")
 
 
+TRACE = False
+QUIET_EVENTS = ("response.content_part.added", "response.content_part.done", "response.output_item.added",
+                "response.output_audio.done", "conversation.item.created", "response.function_call_arguments.done")
+
+
+def trace(t0, ev, seen_audio):
+    """Print one line per meaningful server event (with --trace)."""
+    t = ev.get("type", "")
+    rid = (ev.get("response_id") or ev.get("response", {}).get("id") or "")[-5:]
+    ts = "{:7.2f}".format(time.monotonic() - t0) if t0 else "      -"
+    if t == "response.output_audio.delta":
+        if rid in seen_audio:
+            return
+        seen_audio.add(rid)
+        detail = "first audio"
+    elif t.endswith("delta") or t in QUIET_EVENTS:
+        return
+    elif t == "response.output_audio_transcript.done":
+        detail = "said: " + ev.get("transcript", "")
+    elif t == "response.output_item.done":
+        detail = "item " + ev["item"].get("type", "") + " " + ev["item"].get("name", "")
+    elif t == "response.done":
+        r = ev.get("response", {})
+        detail = "response.done {} {}".format(r.get("status"), [o.get("type") for o in r.get("output") or []])
+    else:
+        detail = t
+    print(f"    . {ts} {rid:5} {detail}", file=sys.stderr)
+
+
 async def run_turn(ws, runner, turn, timeout, greeting_event=None):
     """Run one user turn to the end of the agent's spoken answer, including tool rounds.
-    With greeting_event, there is no user input: the agent speaks first."""
+    With greeting_event, there is no user input: the agent speaks first.
+
+    A turn with a tool call is not over at the next spoken response: when a tool is slow the
+    server speaks a holding line ("Let me check on that for you.") as a response of its own.
+    The answer is the first response created after the server has acknowledged the tool result."""
     is_audio = turn.lower().endswith(".wav") and not greeting_event
-    rec = {"input": turn, "kind": "greeting" if greeting_event else "audio" if is_audio else "text", "user_transcript": None,
-           "tools": [], "reply": "", "first_audio_s": None, "total_s": None, "status": None}
-    audio, sender, t0 = bytearray(), None, None
+    rec = {"input": turn, "kind": "greeting" if greeting_event else "audio" if is_audio else "text",
+           "user_transcript": None, "tools": [], "holding": [], "reply": "",
+           "first_audio_s": None, "answer_audio_s": None, "total_s": None, "status": None}
+    audio, sender, t0, seen_audio = bytearray(), None, None, set()
+    texts, audio_at, tool_tasks = {}, {}, []
+    pending_calls, armed, answer_id, awaiting_answer = set(), False, None, False
     if greeting_event:
         await ws.send(greeting_event)
         t0 = time.monotonic()
@@ -73,22 +109,39 @@ async def run_turn(ws, runner, turn, timeout, greeting_event=None):
     try:
         while True:
             ev = json.loads(await asyncio.wait_for(ws.recv(), timeout))
-            t = ev.get("type")
+            t, rid = ev.get("type"), ev.get("response_id") or ev.get("response", {}).get("id")
+            if TRACE:
+                trace(t0, ev, seen_audio)
             if t == "input_audio_buffer.speech_stopped":
                 t0 = time.monotonic()  # audio turns are timed from the end of speech
             elif t == "conversation.item.input_audio_transcription.completed":
                 rec["user_transcript"] = ev.get("transcript")
             elif t == "response.output_audio_transcript.delta":
-                rec["reply"] += ev.get("delta", "")
+                texts[rid] = texts.get(rid, "") + ev.get("delta", "")
             elif t == "response.output_audio.delta":
-                if rec["first_audio_s"] is None and t0 is not None:
-                    rec["first_audio_s"] = round(time.monotonic() - t0, 3)
+                if rid not in audio_at and t0 is not None:
+                    audio_at[rid] = round(time.monotonic() - t0, 3)
                 audio += base64.b64decode(ev.get("delta", ""))
+            elif t == "conversation.item.created" and ev.get("item", {}).get("type") == "function_call_output":
+                pending_calls.discard(ev["item"].get("call_id"))
+                armed = not pending_calls  # the server has every tool result: the next response is the answer
+            elif t == "response.created" and armed:
+                answer_id, armed = rid, False
             elif t == "response.done":
                 rec["status"] = ev.get("response", {}).get("status")
-                calls = await answer_tool_calls(ev, runner, ws.send) if runner else []
-                rec["tools"] += calls
-                if not calls:  # no tool call in this response: the turn is finished
+                calls = [it for it in (ev.get("response", {}).get("output") or []) if it.get("type") == "function_call"]
+                if calls and runner:
+                    pending_calls |= {it.get("call_id") for it in calls}
+                    awaiting_answer, answer_id, armed = True, None, False
+                    if texts.get(rid):  # the model said something before calling the tool
+                        rec["holding"].append(texts.pop(rid))
+                    # Run the tools without blocking the event loop, so a holding line is seen as it arrives.
+                    tool_tasks.append(asyncio.create_task(answer_tool_calls(ev, runner, ws.send)))
+                elif awaiting_answer and rid != answer_id:
+                    rec["holding"].append(texts.pop(rid, ""))  # spoken while the tool was running
+                else:
+                    rec["reply"] = texts.get(rid, "")
+                    rec["answer_audio_s"] = audio_at.get(rid)
                     break
             elif t == "error":
                 rec["status"] = "error: " + json.dumps(ev.get("error", ev))
@@ -96,6 +149,12 @@ async def run_turn(ws, runner, turn, timeout, greeting_event=None):
     finally:
         if sender:
             sender.cancel()
+        for task in tool_tasks:
+            if task.done() and not task.cancelled() and not task.exception():
+                rec["tools"] += task.result()
+            else:
+                task.cancel()
+    rec["first_audio_s"] = min(audio_at.values()) if audio_at else None
     if t0 is not None:
         rec["total_s"] = round(time.monotonic() - t0, 3)
     return rec, bytes(audio)
@@ -107,11 +166,14 @@ async def main():
     ap.add_argument("--endpoint", required=True, help="<provider>/<name> from the endpoints.json files")
     ap.add_argument("--agent", help="agent directory name under agents/ (default: the backend's open assistant)")
     ap.add_argument("--no-greeting", action="store_true", help="skip the agent's greeting; the caller speaks first")
+    ap.add_argument("--trace", action="store_true", help="print the server's events as they arrive")
     ap.add_argument("--output-dir", help="default: results/<time>-<endpoint>-<agent>")
     ap.add_argument("--max-wait", type=int, default=1200, help="seconds to wait for a cold start")
     ap.add_argument("--turn-timeout", type=float, default=90)
     a = ap.parse_args()
 
+    global TRACE
+    TRACE = a.trace
     load_env()
     endpoints, agents = load_endpoints(), load_agents()
     if a.endpoint not in endpoints:
@@ -159,8 +221,11 @@ async def main():
             print(f"\n[turn {i}] user ({rec['kind']}): {shown}")
         for c in rec["tools"]:
             print(f"  tool: {c['name']}({c['arguments']}) -> {c['output']}" + ("" if c["ok"] else "  [FAILED]"))
+        for h in rec["holding"]:
+            print(f"  agent (holding line while the tool ran): {h}")
         print(f"  agent: {rec['reply']}")
-        print(f"  first audio: {rec['first_audio_s']} s; until response.done: {rec['total_s']} s; status: {rec['status']}")
+        answer = f"; answer audio: {rec['answer_audio_s']} s" if rec["tools"] else ""
+        print(f"  first audio: {rec['first_audio_s']} s{answer}; until response.done: {rec['total_s']} s; status: {rec['status']}")
         if audio:
             with wave.open(str(out / ("greeting.wav" if i == 0 else f"turn{i}.wav")), "wb") as w:
                 w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)

@@ -39,7 +39,7 @@ async def list_endpoints(request):
 async def list_agents(request):
     return web.json_response([
         {"id": a.id, "description": a.description, "instructions": a.instructions,
-         "greeting": a.greeting, "tools": a.tools}
+         "greeting": a.greeting, "tools": a.describe_tools(), "local": a.local}
         for a in request.app["agents"].values()])
 
 
@@ -74,6 +74,12 @@ async def ws_proxy(request):
         return browser
     await browser.send_json({"type": "x_proxy.connected"})
 
+    tool_tasks = set()
+
+    async def run_tools(response_done):
+        for rec in await answer_tool_calls(response_done, runner, up.send):
+            await browser.send_json({"type": "x_proxy.tool_result", **rec})
+
     async def up_to_browser():
         greeted = False
         async for msg in up:
@@ -85,10 +91,13 @@ async def ws_proxy(request):
                 if agent.greeting and request.query.get("greeting") != "0":
                     await up.send(agent.greeting_event())
             # With an agent, this proxy is the tool executor: run the calls in a finished
-            # response, return the results upstream and tell the page what happened.
-            if runner and '"response.done"' in msg[:200]:
-                for rec in await answer_tool_calls(json.loads(msg), runner, up.send):
-                    await browser.send_json({"type": "x_proxy.tool_result", **rec})
+            # response, return the results upstream and tell the page what happened. This runs
+            # in the background so that speech keeps flowing: with a slow tool the backend
+            # speaks a holding line while it waits for the result.
+            if runner and '"response.done"' in msg[:200] and '"function_call"' in msg:
+                task = asyncio.create_task(run_tools(json.loads(msg)))
+                tool_tasks.add(task)
+                task.add_done_callback(tool_tasks.discard)
 
     async def browser_to_up():
         async for msg in browser:
@@ -106,7 +115,7 @@ async def ws_proxy(request):
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        for t in tasks:
+        for t in [*tasks, *tool_tasks]:
             t.cancel()
         await up.close()
         await browser.close()
