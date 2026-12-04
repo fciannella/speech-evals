@@ -23,6 +23,7 @@ Single-B200 version of the voice-agent build. Everything else in the setup is th
 | Date | Benchmark | Metric | Result | Notes |
 |---|---|---|---|---|
 | 2026-12-04 | smoke test (text turn, `smoke_test.py`) | passed | status completed; first audio 2.15 s; reply "A spider has eight legs." | Cold start: connected + session.created after 512 s. Single run, not a benchmark. |
+| 2026-12-04 | `order-status` agent, 4 text turns (`harness/run_agent.py`) | passed | 3 tool calls, all with correct arguments; first audio 0.26-0.81 s including the tool round | Turn 4 (cancel a shipped order) was refused from conversation history without calling the tool. Single run. |
 
 ## Open questions / TODO
 - Reproduce the tau-bench and EVA comparison and the latency numbers ourselves.

@@ -2,11 +2,13 @@
   "chain": {
     "description": "voice-agent-nvidia-super-vl chain (STT H100, LLM B200, TTS H100)",
     "url": "wss://chain-owp9693j.api.baseten.co/environments/production/websocket",
-    "api_key_env": "BASETEN_API_KEY"
+    "api_key_env": "BASETEN_API_KEY",
+    "protocol": "openai-realtime"
   },
   "single-b200": {
     "description": "voice-agent-b200-single-truss-nvidia (single B200)",
     "url": "wss://model-q461xm9w.api.baseten.co/environments/production/websocket",
-    "api_key_env": "BASETEN_API_KEY_SINGLE_B200"
+    "api_key_env": "BASETEN_API_KEY_SINGLE_B200",
+    "protocol": "openai-realtime"
   }
 }

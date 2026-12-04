@@ -45,3 +45,5 @@
 | Date | Benchmark | Metric | Result | Notes |
 |---|---|---|---|---|
 | 2026-12-04 | smoke test (text turn, `smoke_test.py`) | passed | status completed; first audio 1.09 s; reply "A spider has eight legs." | Cold start: connected + session.created after 188 s. Single run, not a benchmark. |
+| 2026-12-04 | tool-call probe, 1 text turn with `get_order_status` | passed | tool called with correct argument; spoken answer used the result | Same event sequence as single-B200. |
+| 2026-12-04 | open assistant, 1 audio turn + 1 text turn (`harness/run_agent.py`) | passed | audio transcribed exactly; first audio 0.43 s (audio turn), 0.33 s (text turn) | Warm endpoint, single run. |

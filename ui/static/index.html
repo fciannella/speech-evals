@@ -19,6 +19,9 @@
   .msg { max-width:80%; padding:8px 12px; border-radius:10px; white-space:pre-wrap; }
   .user { align-self:flex-end; background:#243041; } .agent { align-self:flex-start; background:#222a22; border:1px solid #2f3d2f; }
   .sys { align-self:center; color:var(--mute); font-size:12px; }
+  .tool { align-self:flex-start; max-width:90%; background:#1d2230; border:1px dashed #3a4560; color:#b8c4dc; font:12px/1.4 ui-monospace,monospace; }
+  .tool.fail { border-color:var(--bad); }
+  #agentinfo { color:var(--mute); font-size:12px; margin-top:4px; }
   .row { display:flex; gap:8px; margin-top:10px; } .row input { flex:1; }
   label { display:block; color:var(--mute); font-size:12px; margin:10px 0 4px; }
   #side { overflow:auto; } #side textarea, #side select { width:100%; }
@@ -36,6 +39,8 @@
   <h1>Voice agent tester</h1>
   <label style="margin:0">Backend</label>
   <select id="endpoint"></select>
+  <label style="margin:0">Agent</label>
+  <select id="agent"><option value="">none (open assistant)</option></select>
   <button id="connect" class="primary">Connect</button>
   <button id="disconnect" disabled>Disconnect</button>
   <span id="status">not connected</span>
@@ -58,8 +63,9 @@
       <div class="metric"><b id="m-n">0</b><span>turns</span></div>
       <div class="metric"><b id="m-med">-</b><span>median first audio (ms)</span></div>
     </div>
-    <label>System prompt (applied on Connect)</label>
+    <label>System prompt (applied on Connect; filled in from the agent, editable)</label>
     <textarea id="instructions" rows="4" placeholder="Leave empty for the default prompt"></textarea>
+    <div id="agentinfo"></div>
     <label>Voice</label>
     <select id="voice"><option value="">default</option></select>
     <label>Event log</label>
@@ -71,6 +77,7 @@ const $ = id => document.getElementById(id);
 const RATE = 24000;
 let ws, ac, micStream, micNode, playTime = 0, sources = [], micOn = false;
 let connBubble = null, connTimer = null, connT0 = 0;
+let curResp = null, inProgress = false; const stale = new Set();
 let lastSend = null, tSend = null, tFirstText = null, tFirstAudio = null, firstAudios = [], curAgent = null, turns = 0;
 
 function status(t, cls='') { $('status').textContent = t; $('status').className = cls; }
@@ -80,7 +87,7 @@ function bubble(cls, text='') {
   $('chat').appendChild(d); $('chat').scrollTop = 1e9; return d;
 }
 function setConnected(on) {
-  $('connect').disabled = on; $('disconnect').disabled = !on; $('endpoint').disabled = on;
+  $('connect').disabled = on; $('disconnect').disabled = !on; $('endpoint').disabled = on; $('agent').disabled = on;
   for (const id of ['mic','text','send','cancel']) $(id).disabled = !on;
 }
 
@@ -91,6 +98,19 @@ fetch('/api/endpoints').then(r => r.json()).then(eps => {
     $('endpoint').appendChild(o);
   }
 });
+
+let agents = {};
+fetch('/api/agents').then(r => r.json()).then(list => {
+  for (const a of list) {
+    agents[a.id] = a; const o = document.createElement('option'); o.value = a.id; o.textContent = a.id; o.title = a.description;
+    $('agent').appendChild(o);
+  }
+});
+$('agent').onchange = () => {
+  const a = agents[$('agent').value];
+  $('instructions').value = a ? a.instructions : '';
+  $('agentinfo').textContent = a ? a.description + ' Tools (run by the local server): ' + (a.tools.join(', ') || 'none') + '.' : '';
+};
 
 // ---- audio out ----
 function ensureCtx() { if (!ac) ac = new AudioContext({ sampleRate: RATE }); if (ac.state === 'suspended') ac.resume(); }
@@ -147,7 +167,8 @@ function connect() {
   connT0 = performance.now(); clearInterval(connTimer);
   connTimer = setInterval(() => { const s = Math.round((performance.now() - connT0) / 1000);
     if (connBubble) connBubble.textContent = 'Connecting to ' + ep + '... ' + s + 's (a cold start can take several minutes)'; }, 1000);
-  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?endpoint=' + encodeURIComponent(ep));
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?endpoint=' + encodeURIComponent(ep) +
+    ($('agent').value ? '&agent=' + encodeURIComponent($('agent').value) : ''));
   ws.onclose = () => { clearInterval(connTimer); if (connBubble) { connBubble.textContent = 'Disconnected from ' + ep; connBubble = null; } status('disconnected'); setConnected(false); stopMic(); stopPlayback(); };
   ws.onerror = () => status('connection error', 'err');
   ws.onmessage = ev => onEvent(JSON.parse(ev.data));
@@ -155,12 +176,15 @@ function connect() {
 function onEvent(e) {
   const t = e.type;
   if (!/audio\.delta$/.test(t) && t !== 'response.output_audio_transcript.delta') log(t + (e.error ? ' ' + JSON.stringify(e.error) : ''));
+  // Output from a reply that the user interrupted is dropped.
+  if (e.response_id && stale.has(e.response_id) && /delta$/.test(t)) return;
+  if (t === 'response.created') { curResp = e.response?.id; inProgress = true; }
   if (t === 'x_proxy.connected') status('socket open; waiting for session...');
   else if (t === 'error') { clearInterval(connTimer); status(e.error?.message || 'error', 'err');
     const m = 'Error: ' + (e.error?.message || JSON.stringify(e)); if (connBubble) { connBubble.textContent = m; connBubble = null; } else bubble('sys', m); }
   else if (t === 'session.created') {
     clearInterval(connTimer); status('connected', 'ok');
-    const ready = 'Connected to ' + $('endpoint').value + ' in ' + Math.round((performance.now() - connT0) / 1000) + 's' + (e.session?.model ? ' (' + e.session.model + ')' : '') + '. Ready: start the mic or type.';
+    const ready = 'Connected to ' + $('endpoint').value + ' in ' + Math.round((performance.now() - connT0) / 1000) + 's' + (e.session?.model ? ' (' + e.session.model + ')' : '') + ($('agent').value ? ', agent ' + $('agent').value : '') + '. Ready: start the mic or type.';
     if (connBubble) { connBubble.textContent = ready; connBubble = null; } else bubble('sys', ready);
     const v = e.session?.x_providers?.tts?.voices;
     if (Array.isArray(v)) { $('voice').innerHTML = '<option value="">default</option>' +
@@ -169,7 +193,7 @@ function onEvent(e) {
     send({ type: 'session.update', session: s });
   }
   else if (t === 'session.updated') { /* voice changes are applied below on change */ }
-  else if (t === 'input_audio_buffer.speech_started') { stopPlayback(); curAgent = null; }
+  else if (t === 'input_audio_buffer.speech_started') { interrupt(false); }
   else if (t === 'input_audio_buffer.speech_stopped') turnStart();
   else if (t === 'conversation.item.input_audio_transcription.completed') bubble('user', e.transcript || '');
   else if (t === 'response.output_audio_transcript.delta') {
@@ -181,11 +205,20 @@ function onEvent(e) {
     if (tSend != null && tFirstAudio == null) { tFirstAudio = performance.now(); recordTurn(); }
     playPcm16(e.delta);
   }
-  else if (t === 'response.done') curAgent = null;
+  else if (t === 'response.done') { curAgent = null; inProgress = false; }
+  else if (t === 'x_proxy.tool_result') {
+    const b = bubble('tool' + (e.ok ? '' : ' fail'), 'tool  ' + e.name + '(' + e.arguments + ')\n   -> ' + e.output + '  [' + e.ms + ' ms]');
+    curAgent = null; void b;
+  }
+}
+// Stop the reply in progress: drop the rest of its output and silence playback.
+function interrupt(cancel) {
+  if (inProgress && curResp) { stale.add(curResp); if (cancel) send({ type: 'response.cancel' }); }
+  stopPlayback(); curAgent = null;
 }
 function sendText() {
   const v = $('text').value.trim(); if (!v) return; $('text').value = '';
-  bubble('user', v); curAgent = null; turnStart();
+  interrupt(true); bubble('user', v); turnStart();
   send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: v }] } });
   send({ type: 'response.create' });
 }
@@ -193,7 +226,7 @@ $('connect').onclick = connect;
 $('disconnect').onclick = () => ws && ws.close();
 $('send').onclick = sendText;
 $('text').onkeydown = e => { if (e.key === 'Enter') sendText(); };
-$('cancel').onclick = () => { send({ type: 'response.cancel' }); stopPlayback(); };
+$('cancel').onclick = () => interrupt(true);
 $('voice').onchange = () => { if ($('voice').value) send({ type: 'session.update', session: { audio: { output: { voice: $('voice').value } } } }); };
 </script>
 </body>

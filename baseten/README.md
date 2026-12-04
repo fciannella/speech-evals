@@ -22,6 +22,7 @@ Voice-agent deployments on Baseten, both served over an OpenAI Realtime-compatib
 | Script | Purpose |
 |---|---|
 | [`scripts/smoke_test.py`](scripts/smoke_test.py) | Warm up, open a session, send one text turn, print the reply, timings and save the audio |
+| [`../harness/run_agent.py`](../harness/run_agent.py) | Run an agent (prompt + tools) or the open assistant over several text or audio turns; logs tool calls and latency |
 
 ```bash
 pip install websockets==15.0.1 certifi

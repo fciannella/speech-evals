@@ -1,0 +1,26 @@
+{
+  "description": "Online-shop support agent with two mock tools: look up an order and cancel an order.",
+  "instructions": "You are a phone support agent for an online shop. Use the tools to look up or cancel orders; never guess an order's status. Ask for the order number if the caller has not given one. Before cancelling, confirm with the caller. Replies are spoken aloud, so keep them to one or two short sentences.",
+  "tools": [
+    {
+      "type": "function",
+      "name": "get_order_status",
+      "description": "Look up the current status of a customer order by its order number.",
+      "parameters": {
+        "type": "object",
+        "properties": {"order_id": {"type": "string", "description": "Order number, for example W1234567"}},
+        "required": ["order_id"]
+      }
+    },
+    {
+      "type": "function",
+      "name": "cancel_order",
+      "description": "Cancel an order. Only orders that have not shipped yet can be cancelled.",
+      "parameters": {
+        "type": "object",
+        "properties": {"order_id": {"type": "string", "description": "Order number, for example W1234567"}},
+        "required": ["order_id"]
+      }
+    }
+  ]
+}
