@@ -22,7 +22,7 @@ Single-B200 version of the voice-agent build. Everything else in the setup is th
 ## Our evals
 | Date | Benchmark | Metric | Result | Notes |
 |---|---|---|---|---|
-| _none yet_ | | | | |
+| 2026-12-04 | smoke test (text turn, `smoke_test.py`) | passed | status completed; first audio 2.15 s; reply "A spider has eight legs." | Cold start: connected + session.created after 512 s. Single run, not a benchmark. |
 
 ## Open questions / TODO
 - Reproduce the tau-bench and EVA comparison and the latency numbers ourselves.

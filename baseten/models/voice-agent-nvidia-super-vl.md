@@ -44,4 +44,4 @@
 ## Our evals
 | Date | Benchmark | Metric | Result | Notes |
 |---|---|---|---|---|
-| _none yet_ | | | | |
+| 2026-12-04 | smoke test (text turn, `smoke_test.py`) | passed | status completed; first audio 1.09 s; reply "A spider has eight legs." | Cold start: connected + session.created after 188 s. Single run, not a benchmark. |
