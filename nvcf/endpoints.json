@@ -1,0 +1,10 @@
+{
+  "voice-agent": {
+    "description": "Nemotron voice agent on NVCF (ASR, LLM and TTS in one container per GPU)",
+    "url": "wss://grpc.nvcf.nvidia.com/api/ws",
+    "api_key_env": "NVCF_API_KEY",
+    "function_id_env": "NVCF_FUNCTION_ID",
+    "function_version_id_env": "NVCF_FUNCTION_VERSION_ID",
+    "protocol": "pipecat-protobuf"
+  }
+}

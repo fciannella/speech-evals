@@ -16,7 +16,7 @@ Browsers cannot set an `Authorization` header on a WebSocket, and keys must not 
 - reads keys from the environment or the git-ignored `.env` (`KEY=VALUE` lines, or a single bare value taken as `BASETEN_API_KEY`).
 
 ## Adding a backend
-Add an entry to `<provider>/endpoints.json` (`url`, `api_key_env`, `description`). It appears in the dropdown after a server restart. The UI speaks the OpenAI-Realtime-style protocol (see `baseten/docs/`); a backend that differs would need a small adapter.
+Add an entry to `<provider>/endpoints.json` (`url`, `api_key_env`, `description`). It appears in the dropdown after a server restart. The UI speaks the OpenAI-Realtime-style protocol (see `baseten/docs/`); a backend that differs needs an adapter. Endpoints with another `protocol`, such as the NVCF one, are listed as unsupported for now.
 
 ## Cold starts
 Baseten components scale to zero. After idle time, Connect can take several minutes (the proxy waits up to 90 s per attempt; click Connect again if it times out).

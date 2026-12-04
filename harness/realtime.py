@@ -44,7 +44,15 @@ def load_endpoints():
 
 
 def api_key(cfg):
-    return os.environ.get(cfg["api_key_env"]) or os.environ.get("BASETEN_API_KEY")
+    """Key for an endpoint: the env var it names, else the file named by <that var>_FILE."""
+    name = cfg["api_key_env"]
+    key = os.environ.get(name)
+    if not key and os.environ.get(name + "_FILE"):
+        f = Path(os.environ[name + "_FILE"]).expanduser()
+        key = f.read_text().strip() if f.is_file() else None
+    if not key and name.startswith("BASETEN"):
+        key = os.environ.get("BASETEN_API_KEY")
+    return key
 
 
 async def connect(cfg, key, open_timeout=90):

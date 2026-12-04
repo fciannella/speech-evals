@@ -31,4 +31,4 @@ python baseten/scripts/smoke_test.py --endpoint chain
 python baseten/scripts/smoke_test.py --endpoint single-b200 --text "What is the capital of France?"
 ```
 
-Status: `smoke_test.py` was written from the vendor protocol doc and has not been run against a live endpoint yet (no key so far). The single-B200 endpoint is assumed to use the same protocol as the chain; this is unconfirmed.
+Status: both endpoints were tested on 2026-12-04 (text, audio, tools and greeting). Results are in each model file's "Our evals" table.

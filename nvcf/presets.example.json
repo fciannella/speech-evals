@@ -1,0 +1,9 @@
+{
+  "example": {
+    "description": "What this preset is for; shown when the script lists presets",
+    "agent": "<agent id the deployment supports>",
+    "variables": {
+      "<name>": "<per-call value the agent's prompt and greeting are rendered with>"
+    }
+  }
+}
