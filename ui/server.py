@@ -39,7 +39,7 @@ async def list_endpoints(request):
 async def list_agents(request):
     return web.json_response([
         {"id": a.id, "description": a.description, "instructions": a.instructions,
-         "tools": [t["name"] for t in a.tools]}
+         "greeting": a.greeting, "tools": a.tools}
         for a in request.app["agents"].values()])
 
 
@@ -75,9 +75,15 @@ async def ws_proxy(request):
     await browser.send_json({"type": "x_proxy.connected"})
 
     async def up_to_browser():
+        greeted = False
         async for msg in up:
             msg = msg if isinstance(msg, str) else msg.decode()
             await browser.send_str(msg)
+            # Once the agent's settings are applied, have it speak its greeting first.
+            if agent and not greeted and '"session.updated"' in msg[:200]:
+                greeted = True
+                if agent.greeting and request.query.get("greeting") != "0":
+                    await up.send(agent.greeting_event())
             # With an agent, this proxy is the tool executor: run the calls in a finished
             # response, return the results upstream and tell the page what happened.
             if runner and '"response.done"' in msg[:200]:

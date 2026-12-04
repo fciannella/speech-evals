@@ -22,9 +22,16 @@
   .tool { align-self:flex-start; max-width:90%; background:#1d2230; border:1px dashed #3a4560; color:#b8c4dc; font:12px/1.4 ui-monospace,monospace; }
   .tool.fail { border-color:var(--bad); }
   #agentinfo { color:var(--mute); font-size:12px; margin-top:4px; }
+  #greeting { font-size:12px; font-style:italic; }
+  #tools { display:flex; flex-direction:column; gap:6px; }
+  .tooldef { background:#0f1318; border:1px solid var(--line); border-radius:6px; padding:6px 8px; font-size:12px; }
+  .tooldef code { font:12px ui-monospace,monospace; color:#b8c4dc; } .tooldef div { color:var(--mute); margin-top:2px; }
+  .tooldef .req { color:var(--acc); }
+  .none { color:var(--mute); font-size:12px; }
+  label.chk { display:flex; gap:6px; align-items:center; color:var(--fg); margin:4px 0 0; } label.chk input { width:auto; } label.chk[hidden] { display:none; }
   .row { display:flex; gap:8px; margin-top:10px; } .row input { flex:1; }
   label { display:block; color:var(--mute); font-size:12px; margin:10px 0 4px; }
-  #side { overflow:auto; } #side textarea, #side select { width:100%; }
+  #side { overflow:auto; } #side > * { flex-shrink:0; } #side textarea, #side select { width:100%; }
   #status { font-size:12px; color:var(--mute); } #status.ok { color:var(--acc); } #status.err { color:var(--bad); }
   .metrics { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:6px; }
   .metric { background:#0f1318; border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
@@ -66,6 +73,11 @@
     <label>System prompt (applied on Connect; filled in from the agent, editable)</label>
     <textarea id="instructions" rows="4" placeholder="Leave empty for the default prompt"></textarea>
     <div id="agentinfo"></div>
+    <label>Greeting (spoken by the agent on Connect)</label>
+    <div id="greeting" class="none">none: the caller speaks first</div>
+    <label class="chk" id="greetrow" hidden><input type="checkbox" id="greet" checked> speak the greeting</label>
+    <label>Tools (run by the local server)</label>
+    <div id="tools"><span class="none">none: open assistant</span></div>
     <label>Voice</label>
     <select id="voice"><option value="">default</option></select>
     <label>Event log</label>
@@ -87,7 +99,7 @@ function bubble(cls, text='') {
   $('chat').appendChild(d); $('chat').scrollTop = 1e9; return d;
 }
 function setConnected(on) {
-  $('connect').disabled = on; $('disconnect').disabled = !on; $('endpoint').disabled = on; $('agent').disabled = on;
+  $('connect').disabled = on; $('disconnect').disabled = !on; $('endpoint').disabled = on; $('agent').disabled = on; $('greet').disabled = on;
   for (const id of ['mic','text','send','cancel']) $(id).disabled = !on;
 }
 
@@ -109,7 +121,25 @@ fetch('/api/agents').then(r => r.json()).then(list => {
 $('agent').onchange = () => {
   const a = agents[$('agent').value];
   $('instructions').value = a ? a.instructions : '';
-  $('agentinfo').textContent = a ? a.description + ' Tools (run by the local server): ' + (a.tools.join(', ') || 'none') + '.' : '';
+  $('agentinfo').textContent = a ? a.description : '';
+  const g = a && a.greeting;
+  $('greeting').textContent = g ? '"' + a.greeting + '"' : 'none: the caller speaks first';
+  $('greeting').className = g ? '' : 'none'; $('greetrow').hidden = !g;
+  const box = $('tools'); box.innerHTML = '';
+  if (!a || !a.tools.length) { box.innerHTML = '<span class="none">none' + (a ? '' : ': open assistant') + '</span>'; return; }
+  for (const t of a.tools) {
+    const props = t.parameters?.properties || {}, req = t.parameters?.required || [];
+    const d = document.createElement('div'); d.className = 'tooldef';
+    const c = document.createElement('code'); c.textContent = t.name + '(';
+    Object.keys(props).forEach((k, i) => {
+      if (i) c.append(', ');
+      const s = document.createElement('span'); if (req.includes(k)) { s.className = 'req'; s.title = 'required'; }
+      s.textContent = k + ': ' + (props[k].enum ? props[k].enum.join(' | ') : props[k].type || 'any'); c.append(s);
+    });
+    c.append(')');
+    const p = document.createElement('div'); p.textContent = t.description || '';
+    d.append(c, p); box.append(d);
+  }
 };
 
 // ---- audio out ----
@@ -168,7 +198,7 @@ function connect() {
   connTimer = setInterval(() => { const s = Math.round((performance.now() - connT0) / 1000);
     if (connBubble) connBubble.textContent = 'Connecting to ' + ep + '... ' + s + 's (a cold start can take several minutes)'; }, 1000);
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?endpoint=' + encodeURIComponent(ep) +
-    ($('agent').value ? '&agent=' + encodeURIComponent($('agent').value) : ''));
+    ($('agent').value ? '&agent=' + encodeURIComponent($('agent').value) + ($('greet').checked ? '' : '&greeting=0') : ''));
   ws.onclose = () => { clearInterval(connTimer); if (connBubble) { connBubble.textContent = 'Disconnected from ' + ep; connBubble = null; } status('disconnected'); setConnected(false); stopMic(); stopPlayback(); };
   ws.onerror = () => status('connection error', 'err');
   ws.onmessage = ev => onEvent(JSON.parse(ev.data));

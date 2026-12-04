@@ -1,7 +1,7 @@
 """Agent definitions and client-side tool execution.
 
 An agent is a directory under agents/ with:
-  agent.json  name, description, instructions, optional voice, tools (OpenAI Realtime function schemas)
+  agent.json  description, instructions, optional greeting and voice, tools (OpenAI Realtime function schemas)
   tools.py    one Python function per tool, named after the tool, taking the tool's arguments
               as keyword arguments and returning a JSON-serialisable value.
 
@@ -25,6 +25,7 @@ class Agent:
         self.id = self.dir.name
         self.description = cfg.get("description", "")
         self.instructions = cfg.get("instructions", "")
+        self.greeting = cfg.get("greeting", "")
         self.voice = cfg.get("voice")
         self.tools = cfg.get("tools", [])
         handlers = self._load_handlers()
@@ -53,6 +54,16 @@ class Agent:
         if self.voice:
             session.setdefault("audio", {}).setdefault("output", {}).setdefault("voice", self.voice)
         return session
+
+    def greeting_event(self):
+        """A response.create that makes the agent speak its greeting before the caller says anything.
+        Per-response instructions do not replace the session prompt, and the spoken greeting is
+        kept in the conversation history. Returns None when the agent has no greeting."""
+        if not self.greeting:
+            return None
+        return json.dumps({"type": "response.create", "response": {
+            "instructions": "Open the call by saying exactly this and nothing else: " + self.greeting,
+            "tool_choice": "none"}})
 
     def new_session(self):
         return ToolRunner(self)

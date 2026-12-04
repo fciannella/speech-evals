@@ -53,13 +53,17 @@ async def wait_for(ws, wanted, timeout):
             sys.exit(f"server error: {json.dumps(ev.get('error', ev))}")
 
 
-async def run_turn(ws, runner, turn, timeout):
-    """Run one user turn to the end of the agent's spoken answer, including tool rounds."""
-    is_audio = turn.lower().endswith(".wav")
-    rec = {"input": turn, "kind": "audio" if is_audio else "text", "user_transcript": None,
+async def run_turn(ws, runner, turn, timeout, greeting_event=None):
+    """Run one user turn to the end of the agent's spoken answer, including tool rounds.
+    With greeting_event, there is no user input: the agent speaks first."""
+    is_audio = turn.lower().endswith(".wav") and not greeting_event
+    rec = {"input": turn, "kind": "greeting" if greeting_event else "audio" if is_audio else "text", "user_transcript": None,
            "tools": [], "reply": "", "first_audio_s": None, "total_s": None, "status": None}
     audio, sender, t0 = bytearray(), None, None
-    if is_audio:
+    if greeting_event:
+        await ws.send(greeting_event)
+        t0 = time.monotonic()
+    elif is_audio:
         sender = asyncio.create_task(stream_audio(ws, read_wav(turn)))
     else:
         await ws.send(json.dumps({"type": "conversation.item.create", "item": {
@@ -102,6 +106,7 @@ async def main():
     ap.add_argument("turns", nargs="+", help="user turns in order: text, or a path ending in .wav")
     ap.add_argument("--endpoint", required=True, help="<provider>/<name> from the endpoints.json files")
     ap.add_argument("--agent", help="agent directory name under agents/ (default: the backend's open assistant)")
+    ap.add_argument("--no-greeting", action="store_true", help="skip the agent's greeting; the caller speaks first")
     ap.add_argument("--output-dir", help="default: results/<time>-<endpoint>-<agent>")
     ap.add_argument("--max-wait", type=int, default=1200, help="seconds to wait for a cold start")
     ap.add_argument("--turn-timeout", type=float, default=90)
@@ -139,17 +144,25 @@ async def main():
     out.mkdir(parents=True, exist_ok=True)
     log = {"endpoint": a.endpoint, "agent": a.agent, "model": model,
            "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "turns": []}
-    for i, turn in enumerate(a.turns, 1):
-        rec, audio = await run_turn(ws, runner, turn, a.turn_timeout)
+    turns = list(enumerate(a.turns, 1))
+    greeting = agent.greeting_event() if agent and not a.no_greeting else None
+    if greeting:
+        turns.insert(0, (0, agent.greeting))
+    for i, turn in turns:
+        rec, audio = await run_turn(ws, runner, turn, a.turn_timeout, greeting if i == 0 else None)
         log["turns"].append(rec)
-        shown = rec["user_transcript"] if rec["kind"] == "audio" else turn
-        print(f"\n[turn {i}] user ({rec['kind']}): {shown}")
+        if i == 0:
+            rec["exact"] = rec["reply"].strip() == agent.greeting.strip()
+            print("\n[greeting] " + ("spoken as written" if rec["exact"] else "DIFFERS from agent.json"))
+        else:
+            shown = rec["user_transcript"] if rec["kind"] == "audio" else turn
+            print(f"\n[turn {i}] user ({rec['kind']}): {shown}")
         for c in rec["tools"]:
             print(f"  tool: {c['name']}({c['arguments']}) -> {c['output']}" + ("" if c["ok"] else "  [FAILED]"))
         print(f"  agent: {rec['reply']}")
         print(f"  first audio: {rec['first_audio_s']} s; until response.done: {rec['total_s']} s; status: {rec['status']}")
         if audio:
-            with wave.open(str(out / f"turn{i}.wav"), "wb") as w:
+            with wave.open(str(out / ("greeting.wav" if i == 0 else f"turn{i}.wav")), "wb") as w:
                 w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
                 w.writeframes(audio)
     await ws.close()
